@@ -16,7 +16,7 @@ jobs:
     container:
       # Full node image: includes git (slim images fall back to REST
       # checkout -> no .git -> 'not a git repository').
-      image: node:22-bookworm
+      image: node:26-bookworm
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
