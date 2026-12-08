@@ -10,9 +10,11 @@ env:
   PYTHON_VERSION: "3.12"
 
 jobs:
-  # ── Commit convention ─────────────────────────────────────────
   commitlint:
     runs-on: docker-x64
+    # Bounded on purpose — an uncapped job waits on the runner default,
+    # which is how a hung worker reads as a 20-minute suite (2026-11-18).
+    timeout-minutes: 15
     container:
       # Full node image: includes git (slim images fall back to REST
       # checkout -> no .git -> 'not a git repository').
@@ -39,6 +41,10 @@ jobs:
   # ── Lint (ruff) ───────────────────────────────────────────────
   lint:
     runs-on: docker-x64
+    needs: [commitlint]
+    # Bounded on purpose — an uncapped job waits on the runner default,
+    # which is how a hung worker reads as a 20-minute suite (2026-11-18).
+    timeout-minutes: 15
     container:
       image: nikolaik/python-nodejs:python3.12-nodejs22
     steps:
@@ -65,6 +71,10 @@ jobs:
   # ── Type check (mypy) ─────────────────────────────────────────
   typecheck:
     runs-on: docker-x64
+    needs: [commitlint]
+    # Bounded on purpose — an uncapped job waits on the runner default,
+    # which is how a hung worker reads as a 20-minute suite (2026-11-18).
+    timeout-minutes: 25
     container:
       image: nikolaik/python-nodejs:python3.12-nodejs22
     steps:
@@ -91,6 +101,10 @@ jobs:
   # ── Tests ─────────────────────────────────────────────────────
   test:
     runs-on: docker-x64
+    needs: [commitlint]
+    # Bounded on purpose — an uncapped job waits on the runner default,
+    # which is how a hung worker reads as a 20-minute suite (2026-11-18).
+    timeout-minutes: 25
     container:
       image: nikolaik/python-nodejs:python3.12-nodejs22
     steps:
@@ -136,6 +150,9 @@ jobs:
   # ── Security (gitleaks) ───────────────────────────────────────
   security:
     runs-on: docker-x64
+    # Bounded on purpose — an uncapped job waits on the runner default,
+    # which is how a hung worker reads as a 20-minute suite (2026-11-18).
+    timeout-minutes: 25
     container:
       image: nikolaik/python-nodejs:python3.12-nodejs22
     steps:
@@ -153,6 +170,10 @@ jobs:
   # ── SAST (semgrep) ────────────────────────────────────────────
   semgrep:
     runs-on: docker-x64
+    needs: [commitlint]
+    # Bounded on purpose — an uncapped job waits on the runner default,
+    # which is how a hung worker reads as a 20-minute suite (2026-11-18).
+    timeout-minutes: 25
     container:
       image: nikolaik/python-nodejs:python3.12-nodejs22
     steps:
@@ -180,6 +201,10 @@ jobs:
   # ── Dependency audit (pip-audit) ──────────────────────────────
   pip-audit:
     runs-on: docker-x64
+    needs: [commitlint]
+    # Bounded on purpose — an uncapped job waits on the runner default,
+    # which is how a hung worker reads as a 20-minute suite (2026-11-18).
+    timeout-minutes: 15
     container:
       image: nikolaik/python-nodejs:python3.12-nodejs22
     steps:
@@ -199,9 +224,14 @@ jobs:
     # scripts/structure-baseline.json). Shrink freely; growth or NEW
     # offenders fail the build. Regenerate deliberately: --update-baseline.
     runs-on: docker-x64
+    # Bounded on purpose — an uncapped job waits on the runner default,
+    # which is how a hung worker reads as a 20-minute suite (2026-11-18).
+    timeout-minutes: 15
     container:
       image: nikolaik/python-nodejs:python3.11-nodejs22
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Structure gate
         run: python3 scripts/check-code-structure.py
+
+  # ── Commit convention ─────────────────────────────────────────

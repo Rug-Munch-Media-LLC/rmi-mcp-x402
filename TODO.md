@@ -1,5 +1,7 @@
 # rmi-mcp-x402 — TODO
 
+Updated: 2026-11-21
+
 Reflects the **post-spec-compliance** state. Writing docs is done; the work is
 now reconciling the five parallel workstreams and closing remaining spec gaps.
 
