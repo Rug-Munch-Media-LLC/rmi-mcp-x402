@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import httpx
 import pytest
 import respx
 from httpx import Response
@@ -142,18 +141,20 @@ async def test_all_rpcs_down_fail_closed() -> None:
 async def test_tron_trc20_no_transfer_found_hermetic() -> None:
     """The TRC-20 verifier returns ``no_trc20_transfer_found``, hermetic.
 
-    No live RPC and no monkeypatching: inject a ``MockTransport`` returning a
-    real-but-empty transaction body. Full verifier matching has dedicated
-    tests; this pins the no-transfer failure shape."""
-    from app.domain.x402.tron_verify import verify_tron_trc20_payment
+    No live RPC and no monkeypatching: respx mocks the httpx boundary and
+    returns a real-but-empty transaction body. Full verifier matching has
+    dedicated tests; this pins the no-transfer failure shape."""
+    from app.domain.x402.tron_verify import DEFAULT_TRON_RPC_URL, verify_tron_trc20_payment
 
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, json={"blockNumber": 1}))
-    out = await verify_tron_trc20_payment(
-        "0xtx",
-        "TXYZsyYJjTJeYVw3YUBsfoG7Y9QaP1qMab",
-        1.0,
-        transport=transport,
-    )
+    with respx.mock:
+        respx.post(f"{DEFAULT_TRON_RPC_URL}/walletsolidity/gettransactioninfobyid").mock(
+            return_value=Response(200, json={"blockNumber": 1})
+        )
+        out = await verify_tron_trc20_payment(
+            "0xtx",
+            "TXYZsyYJjTJeYVw3YUBsfoG7Y9QaP1qMab",
+            1.0,
+        )
     assert out.get("verified") is False
     assert "no_trc20_transfer_found" in out.get("reason", "")
 

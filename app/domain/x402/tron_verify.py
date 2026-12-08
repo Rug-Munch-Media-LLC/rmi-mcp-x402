@@ -269,7 +269,6 @@ async def verify_tron_trc20_payment(
     *,
     rpc_url: str = DEFAULT_TRON_RPC_URL,
     usdt_price_usd: float = 1.0,
-    transport: httpx.AsyncBaseTransport | None = None,
 ) -> dict[str, Any]:
     """Verify a TRON TRC-20 USDT payment for an x402 payment.
 
@@ -303,9 +302,7 @@ async def verify_tron_trc20_payment(
         "value": tx_hash,
     }
     try:
-        async with httpx.AsyncClient(
-            timeout=TRON_RPC_TIMEOUT_SECONDS, transport=transport
-        ) as client:
+        async with httpx.AsyncClient(timeout=TRON_RPC_TIMEOUT_SECONDS) as client:
             response = await client.post(
                 f"{rpc_url}/walletsolidity/gettransactioninfobyid",
                 json=payload,
