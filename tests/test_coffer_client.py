@@ -148,3 +148,60 @@ async def test_verify_failure_does_not_replay() -> None:
 
 async def _fake_ok(pay_to: str, amount_atomic: int, network: str, asset: str) -> str:
     return "0x" + "cd" * 32
+
+
+@pytest.mark.asyncio
+async def test_unquotable_offer_is_refused_without_broadcast() -> None:
+    """F2: no decimals/price => no verify body => NO funds moved."""
+    sent: list[int] = []
+
+    async def sender(pay_to: str, amount_atomic: int, network: str, asset: str) -> str:
+        sent.append(amount_atomic)
+        return "0x" + "aa" * 32
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/x402/verify":
+            raise AssertionError("an unbuildable verify body must never be POSTed")
+        body = _402_response().json()
+        body["accepts"][0].update(
+            {"network": "eip155:42161", "asset": "ARB", "extra": {"decimals": 18}}
+        )
+        return httpx.Response(402, json=body)
+
+    client = CofferClient(
+        wallet_key="0x" + "22" * 32,
+        network="eip155:42161",
+        asset="ARB",
+        payment_sender=sender,
+    )
+    client._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    resp = await client.get("https://api.test/paid")
+    await client.aclose()
+    assert sent == [], "funds moved for a payment that could never verify"
+    assert resp.headers.get("x-coffer-decision") == "cannot build verify payload"
+
+
+@pytest.mark.asyncio
+async def test_verify_body_carries_usd_not_atomic_amount() -> None:
+    """F2: the server reads amount_usd; a bare atomic `amount` is ignored."""
+    seen: list[dict[str, object]] = []
+
+    async def sender(pay_to: str, amount_atomic: int, network: str, asset: str) -> str:
+        return "0x" + "bb" * 32
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/x402/verify":
+            seen.append(json.loads(request.content))
+            return httpx.Response(200, json={"verified": True, "payment_id": "pid-2"})
+        if request.headers.get("X-Payment-ID"):
+            return httpx.Response(200, json={"ok": True})
+        return _402_response()
+
+    client = CofferClient(wallet_key="0x" + "22" * 32, payment_sender=sender)
+    client._http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    await client.get("https://api.test/paid")
+    await client.aclose()
+    assert seen, "verify was never called"
+    assert seen[0]["amount_usd"] == pytest.approx(0.001)
+    assert "amount" not in seen[0]
+    assert seen[0]["payer"] and seen[0]["intent_signature"]

@@ -1,5 +1,6 @@
 # rmi-mcp-x402
 
+Payable networks and assets are server-driven; see [Supported networks and assets](docs/SUPPORTED-NETWORKS.md).
 An MCP server whose tools are paid per call over x402: an agent discovers a tool,
 gets a 402 with a price, pays in USDC on-chain, and retries with proof of payment.
 The facilitator is bundled, so it runs as one stack.
