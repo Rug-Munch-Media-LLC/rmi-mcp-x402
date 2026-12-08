@@ -138,16 +138,21 @@ async def test_all_rpcs_down_fail_closed() -> None:
 
 
 @pytest.mark.asyncio
-async def test_router_routes_tron_to_real_verifier() -> None:
+async def test_router_routes_tron_to_real_verifier(monkeypatch: object) -> None:
     """network_family tron routes to the REAL TRC-20 verifier (ported from
     Pry, 2026-09-01). A bogus tx hash fails closed with verified=False —
     but via the on-chain verifier (facilitator=tron-grid), NOT the old
     always-false scaffold."""
+    from app.domain.x402 import external_verify, tron_verify
     from app.domain.x402.facilitator_router import FacilitatorRouter
 
-    router = FacilitatorRouter(facilitators=[], self_hosted=False)
-    from app.domain.x402 import external_verify
+    async def _no_transfer(*args: object, **kwargs: object) -> dict[str, object]:
+        # Deterministic no-transfer result: this test proves ROUTING, not RPC.
+        return {"verified": False, "reason": "no_trc20_transfer_found"}
 
+    monkeypatch.setattr(tron_verify, "verify_tron_trc20_payment", _no_transfer)  # type: ignore[attr-defined]
+
+    router = FacilitatorRouter(facilitators=[], self_hosted=False)
     wallets_backup = dict(external_verify.X402_NETWORK_WALLETS)
     external_verify.X402_NETWORK_WALLETS["tron:mainnet"] = "TXYZsyYJjTJeYVw3YUBsfoG7Y9QaP1qMab"
     try:
@@ -155,8 +160,8 @@ async def test_router_routes_tron_to_real_verifier() -> None:
     finally:
         external_verify.X402_NETWORK_WALLETS.clear()
         external_verify.X402_NETWORK_WALLETS.update(wallets_backup)
-    assert out.get("verified") is False  # bogus tx hash never verifies
-    assert out.get("scaffolded") is not True  # no longer the scaffold
+    assert out.get("verified") is False
+    assert out.get("scaffolded") is not True
     assert out.get("facilitator") == "tron-grid"
     assert "no_trc20_transfer_found" in out.get("reason", "")
 
