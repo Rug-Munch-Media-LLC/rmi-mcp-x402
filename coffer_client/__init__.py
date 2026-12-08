@@ -19,12 +19,33 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
+from ._erc20 import decode_option_extra
+
 log = logging.getLogger(__name__)
+
+_STABLE_ASSETS = frozenset({"USDC", "USDT"})
+_PROBE_TX_HASH = "0x" + "00" * 32
+
+
+def _offer_decimals(asset: str, extra: dict[str, object]) -> int | None:
+    decimals = extra.get("decimals")
+    if isinstance(decimals, bool) or not isinstance(decimals, int) or decimals < 0:
+        return 6 if asset.upper() in _STABLE_ASSETS else None
+    return decimals
+
+
+def _offer_usd_per_unit(asset: str, extra: dict[str, object]) -> float | None:
+    value = extra.get("usdPerUnit")
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 1.0 if asset.upper() in _STABLE_ASSETS else None
+    return float(value)
+
 
 __all__ = ["CofferClient", "PaymentDecision"]
 
@@ -40,6 +61,7 @@ class PaymentDecision:
     tx_hash: str | None = None  # set once broadcast (None under dry_run)
     dry_run: bool = False
     note: str = ""
+    amount_usd: float | None = None  # derived BEFORE broadcasting
 
 
 @dataclass
@@ -124,10 +146,90 @@ class CofferClient:
             attempts += 1
         return resp
 
+    # ── the verify body, built and signed BEFORE any money moves ────────
+
+    def _atomic_to_usd(self, option: dict[str, object], amount_atomic: int) -> float | None:
+        """USD value of this offer — None when decimals/price are unknown."""
+        asset = str(option.get("asset", ""))
+        network = str(option.get("network", ""))
+        extra = decode_option_extra(option)
+        decimals = _offer_decimals(asset, extra)
+        usd_per_unit = _offer_usd_per_unit(asset, extra)
+        if decimals is None or usd_per_unit is None or usd_per_unit <= 0:
+            log.error("coffer_client_unquotable_offer", extra={"asset": asset, "network": network})
+            return None
+        amount_usd = (amount_atomic / 10**decimals) * usd_per_unit
+        if not math.isfinite(amount_usd) or amount_usd <= 0:
+            return None
+        return amount_usd
+
+    def _sign_intent(self, payload: dict[str, object]) -> str | None:
+        if self._wallet.key is None:
+            return None
+        try:
+            from eth_keys import keys as eth_keys
+
+            from .intent import payment_intent_digest
+        except ImportError:
+            log.error("coffer_client_intent_scheme_unavailable")
+            return None
+        try:
+            digest = payment_intent_digest(
+                str(payload["paymentId"]),
+                str(payload["transactionHash"]),
+                str(payload["network"]),
+                str(payload["asset"]),
+                float(payload["amount_usd"]),
+            )
+            sig = eth_keys.PrivateKey(self._wallet.key.key).sign_msg_hash(digest)
+            return (
+                "0x"
+                + sig.r.to_bytes(32, "big").hex()
+                + sig.s.to_bytes(32, "big").hex()
+                + (sig.v + 27).to_bytes(1, "big").hex()
+            )
+        except (ValueError, TypeError, AttributeError) as e:
+            log.warning("coffer_client_intent_sign_failed", extra={"error": str(e)})
+            return None
+
+    def _build_verify_payload(
+        self, *, network: str, asset: str, amount_usd: float | None, tx_hash: str | None
+    ) -> dict[str, object] | None:
+        """The exact /v1/x402/verify body, or None when it cannot be built."""
+        if not tx_hash or amount_usd is None:
+            return None
+        usd = float(amount_usd)
+        if not math.isfinite(usd) or usd <= 0:
+            return None
+        payload: dict[str, object] = {
+            "paymentId": f"auto-{tx_hash}",
+            "transactionHash": tx_hash,
+            "network": network,
+            "asset": asset,
+            "amount_usd": usd,
+            "scheme": "exact",
+        }
+        signature = self._sign_intent(payload)
+        if signature is None:
+            return None
+        payload["payer"] = self._wallet.address
+        payload["intent_signature"] = signature
+        return payload
+
+    def _can_build_verify(self, network: str, asset: str, amount_usd: float | None) -> bool:
+        if amount_usd is None:
+            return False
+        return (
+            self._build_verify_payload(
+                network=network, asset=asset, amount_usd=amount_usd, tx_hash=_PROBE_TX_HASH
+            )
+            is not None
+        )
+
     # ── 402 handling ────────────────────────────────────────────────────
 
     async def handle_402(self, resp: httpx.Response) -> PaymentDecision | None:
-        """Parse a 402, pick our option, pay. None => nothing we can pay."""
+        """Parse a 402, pick our option, PROVE the verify body, then pay."""
         try:
             body = resp.json()
         except Exception:  # noqa: BLE001
@@ -137,6 +239,19 @@ class CofferClient:
         if option is None:
             return None
         amount_atomic = int(str(option.get("maxAmountRequired", "0")))
+        network = str(option.get("network", ""))
+        asset = str(option.get("asset", ""))
+        pay_to = str(option.get("payToAddress", ""))
+
+        def _decision(**fields: object) -> PaymentDecision:
+            return PaymentDecision(
+                network=network,
+                asset=asset,
+                pay_to_address=pay_to,
+                max_amount_required=str(amount_atomic),
+                **fields,
+            )
+
         if self.max_payment_atomic is not None and amount_atomic > self.max_payment_atomic:
             log.warning("coffer_client_refused_over_ceiling", extra={"amount": amount_atomic})
             return PaymentDecision(
@@ -155,16 +270,15 @@ class CofferClient:
                 max_amount_required=str(amount_atomic),
                 note="no wallet configured",
             )
+        amount_usd = self._atomic_to_usd(option, amount_atomic)
+        if not self._can_build_verify(network, asset, amount_usd):
+            return _decision(amount_usd=amount_usd, note="cannot build verify payload")
+        if self.dry_run:
+            return _decision(amount_usd=amount_usd, dry_run=True, note="dry-run")
         tx_hash = await self._broadcast(option, amount_atomic)
-        return PaymentDecision(
-            network=str(option.get("network", "")),
-            asset=str(option.get("asset", "")),
-            pay_to_address=str(option.get("payToAddress", "")),
-            max_amount_required=str(amount_atomic),
-            tx_hash=tx_hash,
-            dry_run=self.dry_run,
-            note="dry-run" if self.dry_run else "",
-        )
+        if tx_hash is None:
+            return _decision(amount_usd=amount_usd, note="broadcast failed")
+        return _decision(amount_usd=amount_usd, tx_hash=tx_hash)
 
     def _pick_option(self, accepts: list[dict[str, Any]]) -> dict[str, Any] | None:
         for opt in accepts:
@@ -247,14 +361,15 @@ class CofferClient:
         u = httpx.URL(resource_url)
         port = f":{u.port}" if u.port else ""
         verify_url = f"{u.scheme}://{u.host}{port}/v1/x402/verify"
-        payload = {
-            "paymentId": f"auto-{decision.tx_hash}",
-            "transactionHash": decision.tx_hash,
-            "network": decision.network,
-            "asset": decision.asset,
-            "amount": decision.max_amount_required,
-            "scheme": "exact",
-        }
+        payload = self._build_verify_payload(
+            network=decision.network,
+            asset=decision.asset,
+            amount_usd=decision.amount_usd,
+            tx_hash=decision.tx_hash,
+        )
+        if payload is None:
+            log.warning("coffer_client_verify_payload_invalid", extra={"note": decision.note})
+            return None
         try:
             r = await self._http.post(verify_url, json=payload)
             r.raise_for_status()
